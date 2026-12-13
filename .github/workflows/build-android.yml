@@ -1,0 +1,87 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "**/*.gradle"
+      - "**/*.gradle.kts"
+      - "**/gradle.properties"
+      - "**/src/**"
+      - ".github/workflows/build-android.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK 35
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Find Android project directory
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mapfile -t settings_files < <(
+            find . \
+              -type d \( -name .git -o -name build -o -name .gradle \) -prune -o \
+              -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print
+          )
+
+          if [ "${#settings_files[@]}" -eq 0 ]; then
+            echo "No settings.gradle or settings.gradle.kts was found." >&2
+            exit 1
+          fi
+
+          root_settings=""
+          for file in "${settings_files[@]}"; do
+            if [ "$file" = "./settings.gradle" ] || [ "$file" = "./settings.gradle.kts" ]; then
+              root_settings="$file"
+              break
+            fi
+          done
+
+          if [ -n "$root_settings" ]; then
+            project_dir="."
+          elif [ "${#settings_files[@]}" -eq 1 ]; then
+            project_dir="$(dirname "${settings_files[0]}")"
+          else
+            printf 'Multiple Android projects found; refusing to guess:\n' >&2
+            printf ' - %s\n' "${settings_files[@]}" >&2
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
+          echo "Android project directory: $project_dir"
+
+      - name: Build debug APK
+        run: gradle --no-daemon --stacktrace -p "$PROJECT_DIR" :app:assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: maxcode-studio-debug-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
